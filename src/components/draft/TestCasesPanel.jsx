@@ -28,6 +28,16 @@ const TestCasesPanel = () => {
   const total  = SANDBOX_SCENARIOS.length
   const allPassed = passed === total
 
+  // Run a single scenario (e.g. only the one FBR still shows as Pending).
+  const runOne = async (sc) => {
+    if (!seller || running) return
+    setRunning(true)
+    setResults(r => ({ ...r, [sc.id]: { status: 'running' } }))
+    const res = await runSandboxScenario(sc, seller)
+    setResults(r => ({ ...r, [sc.id]: { status: res.ok ? 'pass' : 'fail', error: res.error, statusCode: res.statusCode } }))
+    setRunning(false)
+  }
+
   const runAll = async () => {
     if (!seller || running) return
     setRunning(true)
@@ -102,6 +112,7 @@ const TestCasesPanel = () => {
                 <p className="text-sm text-gray-700"><span className="font-semibold text-gray-800">{sc.id}</span> — {sc.name}</p>
                 {r?.status === 'fail' && r.error && <p className="text-[11px] text-red-600 mt-0.5 break-words">{r.error}</p>}
               </div>
+              <button onClick={() => runOne(sc)} disabled={running || !seller} className="text-[10px] font-semibold text-[#0e5f4f] hover:underline disabled:opacity-40 shrink-0">Run</button>
               {r?.status === 'pass' && <span className="text-[10px] font-semibold text-green-600 shrink-0">PASS</span>}
               {r?.status === 'fail' && <span className="text-[10px] font-semibold text-red-500 shrink-0">FAIL</span>}
             </div>

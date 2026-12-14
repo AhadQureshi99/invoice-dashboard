@@ -86,13 +86,29 @@ const VerificationForm = ({ onResult }) => {
     seller_province: seller.province || form.seller_province,
     seller_address:  seller.address || form.seller_address,
     fbr_token:       seller.fbr_token,
+    fbr_mode:        seller.fbr_mode,
   } : {})
 
   const set = (k) => (e) => setForm(f => ({ ...f, [k]: e.target.value }))
 
+  // Editing "Value excl ST" auto-fills Sales Tax (at the item's rate, 18% by
+  // default) and Total; editing Sales Tax re-computes Total. Total can still be
+  // overridden by hand afterwards.
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100
   const setItem = (idx, k) => (e) => {
     const value = e.target.value
-    setItems(its => its.map((it, i) => (i === idx ? { ...it, [k]: value } : it)))
+    setItems(its => its.map((it, i) => {
+      if (i !== idx) return it
+      const next = { ...it, [k]: value }
+      if (k === 'value_excl_st') {
+        const pct = parseFloat(it.rate) || 0
+        next.sales_tax = round2(Number(value) * pct / 100)
+        next.total     = round2(Number(value) + next.sales_tax)
+      } else if (k === 'sales_tax') {
+        next.total = round2(Number(it.value_excl_st) + Number(value))
+      }
+      return next
+    }))
   }
   const addItem    = () => setItems(its => [...its, emptyItem()])
   const removeItem = (idx) => setItems(its => (its.length === 1 ? its : its.filter((_, i) => i !== idx)))
@@ -107,11 +123,25 @@ const VerificationForm = ({ onResult }) => {
   const handleVerify = async () => {
     setMsg(null); setBusy(true)
     try {
+      // A company with its own FBR token is required: the token is bound to one
+      // seller NTN, and falling back to a built-in default NTN/token is what
+      // triggers FBR's "seller registration number ... token does not exist".
+      if (!seller) {
+        throw new Error('No seller company selected. Add your company (NTN/CNIC + FBR token) in Settings → Companies, then verify again.')
+      }
+      // Ignore untouched blank rows; require qty and value on the rest.
+      const used = items.filter(it => (it.description || '').trim() || Number(it.value_excl_st) > 0 || Number(it.total) > 0)
+      if (used.length === 0) throw new Error('Add at least one product with a description, quantity and value.')
+      const bad = used.findIndex(it => !(it.description || '').trim() || !(Number(it.quantity) > 0) || !(Number(it.value_excl_st) > 0))
+      if (bad !== -1) {
+        const n = items.indexOf(used[bad]) + 1
+        throw new Error(`Product ${n}: description, quantity and value excl. ST are required.`)
+      }
       const payload = {
         ...form,
         ...sellerFields(),
         invoice_ref_no: form.invoice_number,
-        items: items.map(it => ({
+        items: used.map(it => ({
           hs_code: it.hs_code, description: it.description, rate: it.rate, uom: it.uom,
           quantity: Number(it.quantity), total: Number(it.total),
           value_excl_st: Number(it.value_excl_st), sales_tax: Number(it.sales_tax),
