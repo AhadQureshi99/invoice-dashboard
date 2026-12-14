@@ -17,9 +17,12 @@ export const SELLER_NTN = String(import.meta.env.VITE_FBR_SELLER_NTN || '3740697
 // "_sb" suffix; production endpoints drop it. Defaults to sandbox so a
 // missing/incorrect production token can never accidentally hit live FBR.
 const IS_PRODUCTION = import.meta.env.VITE_FBR_MODE === 'production'
-const SUFFIX    = IS_PRODUCTION ? '' : '_sb'
-const POST_PATH = `/di_data/v1/di/postinvoicedata${SUFFIX}`
-const GET_PATH  = `/di_data/v1/di/getinvoicedata${SUFFIX}`
+// Each company has its own mode (Settings → Companies). A sandbox token is
+// rejected by the production endpoint (errorCode 0401 "token does not exist"),
+// so the endpoint must follow the SELLER's mode; the env var is only the default.
+const isProd = (mode) => (mode ? mode === 'production' : IS_PRODUCTION)
+const postPath = (mode) => `/di_data/v1/di/postinvoicedata${isProd(mode) ? '' : '_sb'}`
+const getPath  = (mode) => `/di_data/v1/di/getinvoicedata${isProd(mode) ? '' : '_sb'}`
 
 function buildUrl(path) {
   // In dev, route through Vite proxy to avoid CORS.
@@ -71,13 +74,13 @@ async function call(method, path, body, token) {
  * POST invoice to FBR sandbox for verification.
  * @param {object} invoice — payload matching FBR sandbox schema
  */
-export async function postInvoice(invoice, token) {
-  return call('POST', POST_PATH, invoice, token)
+export async function postInvoice(invoice, token, mode) {
+  return call('POST', postPath(mode), invoice, token)
 }
 
-export async function getInvoice(query = {}, token) {
+export async function getInvoice(query = {}, token, mode) {
   const qs = new URLSearchParams(query).toString()
-  return call('GET', `${GET_PATH}${qs ? `?${qs}` : ''}`, undefined, token)
+  return call('GET', `${getPath(mode)}${qs ? `?${qs}` : ''}`, undefined, token)
 }
 
 /**
@@ -284,7 +287,7 @@ export function buildPayload(input) {
     // scenarioId is an FBR *sandbox* concept used to exercise validation cases.
     // It must not be sent on a live filing, so it is omitted in production
     // (JSON.stringify drops the key when the value is undefined).
-    scenarioId:            IS_PRODUCTION ? undefined : usableScenario(input.scenario_id),
+    scenarioId:            isProd(input.fbr_mode) ? undefined : usableScenario(input.scenario_id),
     items,
   }
 }
@@ -351,7 +354,7 @@ export async function verifyAndRecord(input) {
   const started = Date.now()
   let response, ok = true, errorMsg = null
   try {
-    response = await postInvoice(payload, token)
+    response = await postInvoice(payload, token, input.fbr_mode)
   } catch (err) {
     ok = false
     errorMsg = err.message
@@ -407,6 +410,11 @@ export const SANDBOX_SCENARIOS = [
   { id: 'SN016', name: 'Processing / conversion of goods',                saleType: 'Processing/Conversion of Goods',   rate: '18%',   buyerRegistered: true  },
   { id: 'SN017', name: 'Sale of goods where FED is charged in ST mode',   saleType: 'Goods (FED in ST Mode)',           rate: '18% and Rs. 80 per Liter', buyerRegistered: true, hsCode: '2710.1240', uoM: 'Liter', fedPerLiter: 80 },
   { id: 'SN024', name: 'Goods sold under SRO 297(I)/2023',                saleType: 'Goods as per SRO.297(|)/2023',     rate: '25%',   buyerRegistered: true,  sroScheduleNo: '297(I)/2023-Table-II',    sroItemSerialNo: 1  },
+  // SN025: FBR's DI API v1.12 scenario table (p.47) maps it to sale type
+  // "Non-Adjustable Supplies" (a reduced-rate sale type is rejected: "Sale type
+  // not match with provided scenario"). Rate/SRO/serial follow the scenario name
+  // (Eighth Schedule Table 1, serial 81); if FBR flags those, the panel shows it.
+  { id: 'SN025', name: 'Drugs sold at fixed ST rate under serial 81 of Eighth Schedule Table 1', saleType: 'Non-Adjustable Supplies', transTypeId: 138, rate: '1%', buyerRegistered: true, sroScheduleNo: 'EIGHTH SCHEDULE Table 1', sroItemSerialNo: 81 },
   { id: 'SN026', name: 'Sale to end consumer by retailers — standard',    saleType: 'Goods at standard rate (default)', rate: '18%',   buyerRegistered: false },
   { id: 'SN027', name: 'Sale to end consumer by retailers — 3rd schedule',saleType: '3rd Schedule Goods',               rate: '18%',   buyerRegistered: false, retailPrice: true },
   { id: 'SN028', name: 'Sale to end consumer by retailers — reduced rate',saleType: 'Goods at Reduced Rate',            rate: '1%',    buyerRegistered: true,  sroScheduleNo: 'EIGHTH SCHEDULE Table 1', sroItemSerialNo: 82 },
@@ -417,10 +425,29 @@ export const SANDBOX_SCENARIOS = [
  * endpoint (…postinvoicedata_sb) with the seller's own (sandbox) token — never
  * touches production. Returns { id, name, ok, statusCode, error, ms }.
  */
+// FBR's valid rates for a sale type (errorCode 0046 "Provided Rate is not
+// correct"). Returns [{ desc, value }] or [] if the lookup fails.
+export async function getRatesForSaleType(transTypeId, token, provinceId = 1) {
+  const d = new Date()
+  const mon = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()]
+  const date = `${String(d.getDate()).padStart(2, '0')}-${mon}-${d.getFullYear()}`
+  try {
+    const data = await call('GET', `/pdi/v2/SaleTypeToRate?date=${date}&transTypeId=${transTypeId}&originationSupplier=${provinceId}`, undefined, token)
+    return (Array.isArray(data) ? data : []).map(r => ({ desc: r.ratE_DESC, value: Number(r.ratE_VALUE) }))
+  } catch (_) { return [] }
+}
+
 export async function runSandboxScenario(scenario, seller) {
   const token      = seller?.fbr_token || undefined
   const sellerNTN  = normalizeNTN(seller?.ntn) || SELLER_NTN
   const valueExcl  = 1000
+  // Scenarios whose rate depends on FBR's own rate table (e.g. SN025) look up
+  // the valid rate instead of guessing it.
+  if (scenario.transTypeId) {
+    const rates = await getRatesForSaleType(scenario.transTypeId, token)
+    const pick  = rates.find(r => r.desc === scenario.rate) || rates[0]
+    if (pick) scenario = { ...scenario, rate: pick.desc }
+  }
   const pct        = parseFloat(scenario.rate) || 0        // "Exempt"/"0%" → 0
   const fed        = scenario.fedPerLiter || 0   // per-litre FED/levy; quantity is 1 litre
   const salesTax   = Math.round((valueExcl + fed) * pct + fed * 100) / 100

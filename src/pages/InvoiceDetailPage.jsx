@@ -9,6 +9,7 @@ import PageTopBar      from '../components/common/PageTopBar'
 import VerifyButton    from '../components/common/VerifyButton'
 import { HiOutlineDocumentText, HiOutlineDocumentDownload, HiOutlineDocumentDuplicate, HiOutlineTrash } from 'react-icons/hi'
 import { getInvoice, createInvoice, updateInvoice, deleteInvoice } from '../services/invoices'
+import { listSellers } from '../services/sellers'
 import { logActivity } from '../services/activity'
 import { downloadCSV } from '../lib/export'
 
@@ -17,11 +18,36 @@ const InvoiceDetailPage = () => {
   const navigate = useNavigate()
   const [inv, setInv] = useState(null)
   const [verifyMsg, setVerifyMsg] = useState(null)
+  const [sellers, setSellers] = useState([])
 
   useEffect(() => {
     if (!id) return
     getInvoice(id).then(setInv).catch(() => {})
   }, [id])
+  useEffect(() => { listSellers().then(setSellers).catch(() => {}) }, [])
+
+  // The stored invoice row often lacks the seller's FBR business name, province,
+  // address and token (e.g. CSV-imported or promoted drafts). Fill them from the
+  // company in Settings: match by seller_id, then by NTN, then the default one.
+  // Without this FBR gets a blank seller / the wrong token and rejects the invoice.
+  const invoiceForVerify = (() => {
+    if (!inv) return null
+    const digits = (v) => String(v || '').replace(/\D/g, '')
+    const seller =
+      sellers.find(s => inv.seller_id && s.id === inv.seller_id) ||
+      sellers.find(s => digits(s.ntn) && digits(s.ntn) === digits(inv.seller_ntn)) ||
+      sellers.find(s => s.is_default) || sellers[0] || null
+    if (!seller) return inv
+    return {
+      ...inv,
+      seller_ntn:      seller.ntn,
+      seller_name:     inv.seller_name     || seller.company_name,
+      seller_province: inv.seller_province || seller.province || '',
+      seller_address:  inv.seller_address  || seller.address  || '',
+      fbr_token:       seller.fbr_token,
+      fbr_mode:        seller.fbr_mode,
+    }
+  })()
 
   const handleVerified = async (result) => {
     if (result.error) {
@@ -121,7 +147,7 @@ const InvoiceDetailPage = () => {
                   <HiOutlineDocumentDuplicate className="w-3.5 h-3.5" />
                   Duplicate
                 </button>
-                {inv && <VerifyButton invoice={inv} onVerified={handleVerified} />}
+                {inv && <VerifyButton invoice={invoiceForVerify} onVerified={handleVerified} />}
                 <button onClick={remove} className="flex items-center gap-1.5 border border-red-200 bg-white rounded-xl px-3.5 py-2 text-xs font-semibold text-red-600 hover:bg-red-50 transition-colors shadow-sm">
                   <HiOutlineTrash className="w-3.5 h-3.5" />
                   Delete

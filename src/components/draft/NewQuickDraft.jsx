@@ -81,6 +81,7 @@ const NewQuickDraft = ({ onSaved }) => {
     seller_province: seller?.province || '',
     seller_address: seller?.address || '',
     fbr_token:      seller?.fbr_token || '',
+    fbr_mode:       seller?.fbr_mode || '',
     buyer_ntn:      form.buyer_ntn,
     buyer_name:     form.buyer_name,
     buyer_province: form.buyer_province,
